@@ -12,6 +12,7 @@ from awsglue.context import GlueContext
 from awsglue.dynamicframe import DynamicFrame
 from awsglue.job import Job
 from awsglue.utils import getResolvedOptions
+from iata_transforms import normalize_landing_frame
 from pyspark.context import SparkContext
 from pyspark.sql import functions as F
 
@@ -25,28 +26,12 @@ ARGS = getResolvedOptions(
         "BUCKET_NAME",
         "LEDGER_TABLE",
         "KAFKA_CONNECTION_NAME",
+        "KAFKA_BOOTSTRAP_SERVERS",
         "KAFKA_TOPIC",
         "SNS_TOPIC_ARN",
         "AWS_REGION",
     ],
 )
-
-COLUMN_MAP = {
-    "Region": "region",
-    "Country": "country",
-    "Item Type": "item_type",
-    "Sales Channel": "sales_channel",
-    "Order Priority": "order_priority",
-    "Order Date": "order_date",
-    "Order ID": "order_id",
-    "Ship Date": "ship_date",
-    "Units Sold": "units_sold",
-    "Unit Price": "unit_price",
-    "Unit Cost": "unit_cost",
-    "Total Revenue": "total_revenue",
-    "Total Cost": "total_cost",
-    "Total Profit": "total_profit",
-}
 
 sc = SparkContext()
 glue_context = GlueContext(sc)
@@ -82,20 +67,7 @@ def normalize_csv(path: str, checksum: str):
         .option("encoding", "UTF-8")
         .csv(path)
     )
-    for source, target in COLUMN_MAP.items():
-        frame = frame.withColumnRenamed(source, target) if source in frame.columns else frame.withColumn(target, F.lit(None).cast("string"))
-
-    business_columns = list(COLUMN_MAP.values())
-    fingerprint_parts = [F.lit(checksum)] + [F.coalesce(F.col(name), F.lit("")) for name in business_columns]
-    frame = (
-        frame.select(*business_columns)
-        .withColumn("event_id", F.sha2(F.concat_ws("||", *fingerprint_parts), 256))
-        .withColumn("source_checksum", F.lit(checksum))
-        .withColumn("source_file", F.lit(path))
-        .withColumn("produced_at", F.current_timestamp().cast("string"))
-        .withColumn("key", F.coalesce(F.col("order_id"), F.col("event_id")))
-    )
-    return frame.select("key", "event_id", "source_file", "source_checksum", "produced_at", *business_columns)
+    return normalize_landing_frame(frame, checksum=checksum, source_file=path)
 
 
 def publish(frame) -> int:
@@ -113,11 +85,8 @@ def publish(frame) -> int:
 
     try:
         row_count = kafka_frame.count()
-
         dynamic_frame = DynamicFrame.fromDF(
-            kafka_frame,
-            glue_context,
-            "landing_events",
+            kafka_frame, glue_context, "landing_events"
         )
 
         glue_context.write_dynamic_frame.from_options(
@@ -125,6 +94,15 @@ def publish(frame) -> int:
             connection_type="kafka",
             connection_options={
                 "connectionName": ARGS["KAFKA_CONNECTION_NAME"],
+                "bootstrap.servers": ARGS["KAFKA_BOOTSTRAP_SERVERS"],
+                "security.protocol": "SASL_SSL",
+                "sasl.mechanism": "AWS_MSK_IAM",
+                "sasl.jaas.config": (
+                    "software.amazon.msk.auth.iam.IAMLoginModule required;"
+                ),
+                "sasl.client.callback.handler.class": (
+                    "software.amazon.msk.auth.iam.IAMClientCallbackHandler"
+                ),
                 "topic": ARGS["KAFKA_TOPIC"],
                 "classification": "json",
                 "acks": "all",
@@ -133,7 +111,6 @@ def publish(frame) -> int:
             },
             transformation_ctx="publish_to_msk",
         )
-
         return row_count
     finally:
         kafka_frame.unpersist()
@@ -159,7 +136,11 @@ def notify(status: str, detail: dict) -> None:
         sns.publish(
             TopicArn=ARGS["SNS_TOPIC_ARN"],
             Subject=f"IATA landing-to-MSK {status}"[:100],
-            Message=json.dumps({"stage": "landing_to_msk", "status": status, **detail}, default=str, indent=2),
+            Message=json.dumps(
+                {"stage": "landing_to_msk", "status": status, **detail},
+                default=str,
+                indent=2,
+            ),
         )
     except Exception:
         LOGGER.exception("SNS notification failed")
@@ -184,7 +165,14 @@ def main() -> None:
         total_rows += row_count
         published_files += 1
 
-    notify("SUCCEEDED", {"published_files": published_files, "published_rows": total_rows, "topic": ARGS["KAFKA_TOPIC"]})
+    notify(
+        "SUCCEEDED",
+        {
+            "published_files": published_files,
+            "published_rows": total_rows,
+            "topic": ARGS["KAFKA_TOPIC"],
+        },
+    )
 
 
 try:

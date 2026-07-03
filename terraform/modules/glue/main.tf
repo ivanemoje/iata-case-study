@@ -22,6 +22,19 @@ resource "aws_glue_connection" "msk" {
   tags = { Project = var.project }
 }
 
+data "archive_file" "transform_library" {
+  type        = "zip"
+  source_file = "${var.glue_jobs_source_dir}/iata_transforms.py"
+  output_path = "${path.module}/iata_transforms.zip"
+}
+
+resource "aws_s3_object" "transform_library" {
+  bucket      = var.lake_bucket_id
+  key         = "glue-libs/iata_transforms.zip"
+  source      = data.archive_file.transform_library.output_path
+  source_hash = data.archive_file.transform_library.output_base64sha256
+}
+
 resource "aws_s3_object" "landing_to_msk_script" {
   bucket      = var.lake_bucket_id
   key         = "glue-scripts/landing_to_msk.py"
@@ -65,6 +78,7 @@ locals {
     "--enable-observability-metrics"          = "true"
     "--enable-auto-scaling"                   = "true"
     "--TempDir"                               = "s3://${var.lake_bucket_id}/tmp/"
+    "--extra-py-files"                        = "s3://${var.lake_bucket_id}/${aws_s3_object.transform_library.key}"
   }
 }
 
@@ -88,6 +102,7 @@ resource "aws_glue_job" "landing_to_msk" {
     "--BUCKET_NAME"             = var.lake_bucket_id
     "--LEDGER_TABLE"            = var.processed_files_table_name
     "--KAFKA_CONNECTION_NAME"   = aws_glue_connection.msk.name
+    "--KAFKA_BOOTSTRAP_SERVERS" = var.msk_bootstrap_brokers
     "--KAFKA_TOPIC"             = var.kafka_topic_name
     "--SNS_TOPIC_ARN"           = var.notification_topic_arn
     "--AWS_REGION"              = var.aws_region
