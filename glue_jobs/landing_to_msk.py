@@ -99,22 +99,44 @@ def normalize_csv(path: str, checksum: str):
 
 
 def publish(frame) -> int:
-    row_count = frame.count()
-    dynamic_frame = DynamicFrame.fromDF(frame, glue_context, "landing_events")
-    glue_context.write_dynamic_frame.from_options(
-        frame=dynamic_frame,
-        connection_type="kafka",
-        connection_options={
-            "connectionName": ARGS["KAFKA_CONNECTION_NAME"],
-            "topic": ARGS["KAFKA_TOPIC"],
-            "classification": "json",
-            "acks": "all",
-            "enable.idempotence": "true",
-            "compression.type": "zstd",
-        },
-        transformation_ctx="publish_to_msk",
+    payload_columns = [column for column in frame.columns if column != "key"]
+
+    kafka_frame = (
+        frame.select(
+            F.col("key").cast("string").alias("key"),
+            F.to_json(
+                F.struct(*[F.col(column) for column in payload_columns])
+            ).alias("value"),
+        )
+        .cache()
     )
-    return row_count
+
+    try:
+        row_count = kafka_frame.count()
+
+        dynamic_frame = DynamicFrame.fromDF(
+            kafka_frame,
+            glue_context,
+            "landing_events",
+        )
+
+        glue_context.write_dynamic_frame.from_options(
+            frame=dynamic_frame,
+            connection_type="kafka",
+            connection_options={
+                "connectionName": ARGS["KAFKA_CONNECTION_NAME"],
+                "topic": ARGS["KAFKA_TOPIC"],
+                "classification": "json",
+                "acks": "all",
+                "enable.idempotence": "true",
+                "compression.type": "zstd",
+            },
+            transformation_ctx="publish_to_msk",
+        )
+
+        return row_count
+    finally:
+        kafka_frame.unpersist()
 
 
 def mark_published(item: dict, row_count: int) -> None:
