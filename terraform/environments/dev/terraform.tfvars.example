@@ -1,0 +1,10 @@
+notification_email = "you@example.com"
+
+# Defaults already target eu-central-1 and generate globally unique bucket names.
+# Change environment when deploying another independent copy, for example:
+# environment = "test-euc1"
+
+# Optional cost / throughput tuning:
+# msk_broker_instance_type = "kafka.t3.small"
+# kafka_topic_partitions    = 6
+# streaming_max_workers     = 4

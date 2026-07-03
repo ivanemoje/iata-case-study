@@ -1,0 +1,10 @@
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+terraform/environments/dev/terraform.tfvars
+lambdas/acquire/package.zip
+.pytest_cache/
+__pycache__/
+*.pyc
+.DS_Store
