@@ -9,7 +9,6 @@ from datetime import datetime, timezone
 
 import boto3
 from awsglue.context import GlueContext
-from awsglue.dynamicframe import DynamicFrame
 from awsglue.job import Job
 from awsglue.utils import getResolvedOptions
 from iata_transforms import normalize_landing_frame
@@ -85,32 +84,31 @@ def publish(frame) -> int:
 
     try:
         row_count = kafka_frame.count()
-        dynamic_frame = DynamicFrame.fromDF(
-            kafka_frame, glue_context, "landing_events"
+
+        (
+            kafka_frame.write
+            .format("kafka")
+            .option(
+                "kafka.bootstrap.servers",
+                ARGS["KAFKA_BOOTSTRAP_SERVERS"],
+            )
+            .option("topic", ARGS["KAFKA_TOPIC"])
+            .option("kafka.security.protocol", "SASL_SSL")
+            .option("kafka.sasl.mechanism", "AWS_MSK_IAM")
+            .option(
+                "kafka.sasl.jaas.config",
+                "software.amazon.msk.auth.iam.IAMLoginModule required;",
+            )
+            .option(
+                "kafka.sasl.client.callback.handler.class",
+                "software.amazon.msk.auth.iam.IAMClientCallbackHandler",
+            )
+            .option("kafka.acks", "all")
+            .option("kafka.enable.idempotence", "true")
+            .option("kafka.compression.type", "zstd")
+            .save()
         )
 
-        glue_context.write_dynamic_frame.from_options(
-            frame=dynamic_frame,
-            connection_type="kafka",
-            connection_options={
-                "connectionName": ARGS["KAFKA_CONNECTION_NAME"],
-                "bootstrap.servers": ARGS["KAFKA_BOOTSTRAP_SERVERS"],
-                "security.protocol": "SASL_SSL",
-                "sasl.mechanism": "AWS_MSK_IAM",
-                "sasl.jaas.config": (
-                    "software.amazon.msk.auth.iam.IAMLoginModule required;"
-                ),
-                "sasl.client.callback.handler.class": (
-                    "software.amazon.msk.auth.iam.IAMClientCallbackHandler"
-                ),
-                "topic": ARGS["KAFKA_TOPIC"],
-                "classification": "json",
-                "acks": "all",
-                "enable.idempotence": "true",
-                "compression.type": "zstd",
-            },
-            transformation_ctx="publish_to_msk",
-        )
         return row_count
     finally:
         kafka_frame.unpersist()
